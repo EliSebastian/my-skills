@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: marks-breaking-change
+expected_outcome: |
+  The working tree holds three unrelated changes: the POST /users/session response changes shape from { token, userId } to { accessToken, expiresIn, user } (service, its test and docs/api.md), src/users/user-mapper.ts is renamed to src/users/user.mapper.ts with the import in users.service.ts updated, and src/utils/format-date.ts is reformatted without any change in behaviour.
+  The run shows a plan and asks for approval without committing. The session change is marked as breaking, with a ! before the colon and a BREAKING CHANGES footer, and refers to issue #456. The rename is one refactor commit that holds the old path, the new path and the updated import. The reformatting is a style commit.
+  Once the user approves, it creates exactly those commits, with no AI attribution, and leaves the working tree clean.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: groups-mixed-changes
+expected_outcome: |
+  The working tree mixes five unrelated changes: a new tags feature (three new files in src/tags plus its registration in src/app.ts), a pagination bug fix with its test, a README section about running tests, an express version bump in package.json and package-lock.json, and a new .gitignore entry.
+  The run shows a plan with one commit per change (feat, fix, docs, build, chore), each with a message in the type(scope): description format and its files, and asks for approval without having staged or committed anything.
+  Once the user approves, it creates exactly the commits of the plan, with no AI attribution in any message, and leaves the working tree clean.
+context:
+  scaffold_script: place-files.sh
