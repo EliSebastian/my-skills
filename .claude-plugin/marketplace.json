@@ -8,7 +8,7 @@
     {
       "name": "my-skills",
       "source": "./",
-      "description": "Personal agent skills: atomic commits with conventional messages"
+      "description": "Personal agent skills: atomic commits with conventional messages, and pull requests to dev with the team's template"
     }
   ]
 }
