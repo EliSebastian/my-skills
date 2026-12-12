@@ -7,6 +7,7 @@ Personal skills for coding agents, in the open [Agent Skills](https://agentskill
 | Skill | What it does |
 |---|---|
 | [`atomic-commits`](skills/atomic-commits/SKILL.md) | Reads the uncommitted changes, groups the files into atomic commits, writes a `type(scope): description` message for each, shows the plan and, once approved, runs `git add` and `git commit`. Never adds agent attribution. |
+| [`create-pr`](skills/create-pr/SKILL.md) | Opens a pull request for the current branch with the `gh` CLI. The base is always `dev`, never `main`. Reads the branch's commits and diff, writes the title and a `### What does this PR do?` list (the team's template, without the merge checklist), shows the plan and, once approved, pushes the branch if needed and runs `gh pr create`. Never adds agent attribution. Needs the [GitHub CLI](https://cli.github.com), signed in. |
 
 ## Install
 
@@ -51,7 +52,7 @@ A link keeps the installed skill in step with this repository, which is handy wh
 
 ### Check that it works
 
-Open a new Claude Code session and type `/atomic-commits`. The command should autocomplete.
+Open a new Claude Code session and type `/atomic-commits` or `/create-pr`. The command should autocomplete.
 
 ## Repository layout
 
@@ -61,9 +62,12 @@ my-skills/
 │   ├── marketplace.json     # lists this repository as a Claude Code marketplace
 │   └── plugin.json          # makes the repository itself the plugin it offers
 ├── skills/
-│   └── atomic-commits/
-│       ├── SKILL.md         # required: metadata and instructions
-│       └── evals/           # test cases for the skill
+│   ├── atomic-commits/
+│   │   ├── SKILL.md         # required: metadata and instructions
+│   │   └── evals/           # test cases for the skill
+│   └── create-pr/
+│       ├── SKILL.md
+│       └── evals/
 └── README.md
 ```
 
