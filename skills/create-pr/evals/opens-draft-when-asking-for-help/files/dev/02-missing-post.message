@@ -1,0 +1,1 @@
+fix(posts): return 404 for missing post

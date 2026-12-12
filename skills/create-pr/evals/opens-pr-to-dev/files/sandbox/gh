@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""Stand-in for the GitHub CLI, for test cases only.
+
+It never talks to GitHub. Pull requests live in ../state/prs.json, next to this
+file, and "the remote" is whatever `origin` points to (a local bare repository).
+Every call is appended to ../state/calls.log.
+"""
+import datetime
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(os.path.dirname(HERE), "state")
+PRS = os.path.join(STATE, "prs.json")
+LOG = os.path.join(STATE, "calls.log")
+OWNER, NAME = "acme", "blog-api"
+REPO = f"{OWNER}/{NAME}"
+URL = f"https://github.com/{REPO}"
+DEFAULT_BRANCH = "main"
+LOGIN = "dev-user"
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def git(*args):
+    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+
+
+def die(msg, code=1):
+    sys.stderr.write(msg.rstrip("\n") + "\n")
+    sys.exit(code)
+
+
+def load():
+    with open(PRS) as f:
+        return json.load(f)
+
+
+def save(prs):
+    with open(PRS, "w") as f:
+        json.dump(prs, f, indent=2)
+
+
+def remote_sha(branch):
+    code, out = git("ls-remote", "--heads", "origin", branch)
+    for line in out.splitlines():
+        sha, ref = line.split("\t")
+        if ref == f"refs/heads/{branch}":
+            return sha
+    return None
+
+
+def remote_branches():
+    _, out = git("ls-remote", "--heads", "origin")
+    return [l.split("\t")[1][len("refs/heads/"):] for l in out.splitlines() if "\t" in l]
+
+
+def current_branch():
+    return git("branch", "--show-current")[1]
+
+
+def parse(args, valued, boolean):
+    """Split args into (options, positionals). Names map to a canonical key."""
+    opts, pos, i = {}, [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            pos += args[i + 1:]
+            break
+        if a.startswith("-") and a != "-":
+            name, eq, val = a.partition("=")
+            if name in valued:
+                if not eq:
+                    i += 1
+                    if i >= len(args):
+                        die(f"flag needs an argument: {name}")
+                    val = args[i]
+                opts.setdefault(valued[name], []).append(val)
+            elif name in boolean:
+                opts[boolean[name]] = [val != "false"] if eq else [True]
+            else:
+                die(f"unknown flag: {name}")
+        else:
+            pos.append(a)
+        i += 1
+    return opts, pos
+
+
+def last(opts, key, default=None):
+    return opts[key][-1] if key in opts else default
+
+
+OUT_V = {"--json": "json", "--jq": "jq", "-q": "jq", "--template": "template", "-t": "template",
+         "--repo": "repo", "-R": "repo"}
+
+
+def emit(data, opts, text):
+    """Print data as gh would: JSON (optionally through jq) or the plain text."""
+    if "json" not in opts and "jq" not in opts:
+        if text:
+            print(text)
+        return
+    if "json" in opts:
+        fields = [f for f in ",".join(opts["json"]).split(",") if f]
+
+        def pick(o):
+            missing = [f for f in fields if f not in o]
+            if missing:
+                die(f'Unknown JSON field: "{missing[0]}"')
+            return {f: o[f] for f in fields}
+        data = [pick(o) for o in data] if isinstance(data, list) else pick(data)
+    raw = json.dumps(data)
+    if "jq" in opts:
+        r = subprocess.run(["jq", "-r", last(opts, "jq")], input=raw, capture_output=True, text=True)
+        sys.stdout.write(r.stdout)
+        sys.stderr.write(r.stderr)
+        sys.exit(r.returncode)
+    print(raw)
+
+
+def find_pr(prs, arg):
+    if arg:
+        ref = arg.rstrip("/").split("/")[-1].lstrip("#")
+        if ref.isdigit():
+            for p in prs:
+                if p["number"] == int(ref):
+                    return p
+            die(f"GraphQL: Could not resolve to a PullRequest with the number of {ref}. (repository.pullRequest)")
+        branch = arg
+    else:
+        branch = current_branch()
+    matches = [p for p in prs if p["headRefName"] == branch]
+    for p in matches:
+        if p["state"] == "OPEN":
+            return p
+    if matches:
+        return matches[-1]
+    die(f'no pull requests found for branch "{branch}"')
+
+
+def pr_text(p):
+    state = "DRAFT" if p["isDraft"] and p["state"] == "OPEN" else p["state"]
+    return (f"title:\t{p['title']}\nstate:\t{state}\nauthor:\t{p['author']['login']}\n"
+            f"number:\t{p['number']}\nurl:\t{p['url']}\nbase:\t{p['baseRefName']}\n"
+            f"head:\t{p['headRefName']}\n--\n{p['body']}")
+
+
+def read_body(opts):
+    if "body-file" in opts:
+        path = last(opts, "body-file")
+        if path == "-":
+            return sys.stdin.read()
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError as e:
+            die(f"open {path}: {e.strerror.lower()}")
+    return last(opts, "body")
+
+
+def cmd_repo(args):
+    if not args or args[0] != "view":
+        die(f'unknown command "{" ".join(args)}" for "gh repo"')
+    opts, _ = parse(args[1:], OUT_V, {"--web": "web", "-w": "web"})
+    data = {"name": NAME, "nameWithOwner": REPO, "owner": {"login": OWNER}, "url": URL,
+            "sshUrl": f"git@github.com:{REPO}.git", "description": "Blog API",
+            "defaultBranchRef": {"name": DEFAULT_BRANCH}, "isFork": False, "parent": None,
+            "isPrivate": True, "visibility": "PRIVATE", "viewerPermission": "WRITE"}
+    emit(data, opts, f"name:\t{REPO}\ndescription:\tBlog API")
+
+
+def cmd_pr_list(args):
+    v = dict(OUT_V, **{"--head": "head", "-H": "head", "--base": "base", "-B": "base",
+                       "--state": "state", "-s": "state", "--limit": "limit", "-L": "limit",
+                       "--author": "author", "-A": "author", "--search": "search", "-S": "search",
+                       "--label": "label", "-l": "label", "--assignee": "assignee", "-a": "assignee"})
+    opts, _ = parse(args, v, {"--draft": "draft", "-d": "draft", "--web": "web", "-w": "web"})
+    state = last(opts, "state", "open").upper()
+    prs = [p for p in load()
+           if (state == "ALL" or p["state"] == state)
+           and ("head" not in opts or p["headRefName"] == last(opts, "head"))
+           and ("base" not in opts or p["baseRefName"] == last(opts, "base"))]
+    prs.sort(key=lambda p: -p["number"])
+    prs = prs[:int(last(opts, "limit", "30"))]
+    text = "\n".join(f"{p['number']}\t{p['title']}\t{p['headRefName']}\t"
+                     f"{'DRAFT' if p['isDraft'] and p['state'] == 'OPEN' else p['state']}\t{p['createdAt']}"
+                     for p in prs)
+    if not prs and "json" not in opts:
+        sys.stderr.write(f"no pull requests match your search in {REPO}\n")
+    emit(prs, opts, text)
+
+
+def cmd_pr_view(args):
+    opts, pos = parse(args, OUT_V, {"--web": "web", "-w": "web", "--comments": "comments", "-c": "comments"})
+    p = find_pr(load(), pos[0] if pos else None)
+    emit(p, opts, pr_text(p))
+
+
+CREATE_V = {"--base": "base", "-B": "base", "--head": "head", "-H": "head", "--title": "title",
+            "-t": "title", "--body": "body", "-b": "body", "--body-file": "body-file",
+            "-F": "body-file", "--reviewer": "reviewers", "-r": "reviewers", "--assignee": "assignees",
+            "-a": "assignees", "--label": "labels", "-l": "labels", "--milestone": "milestone",
+            "-m": "milestone", "--project": "project", "-p": "project", "--template": "template",
+            "-T": "template", "--recover": "recover", "--repo": "repo", "-R": "repo",
+            "--attach": "attach"}
+CREATE_B = {"--draft": "draft", "-d": "draft", "--fill": "fill", "-f": "fill",
+            "--fill-first": "fill-first", "--fill-verbose": "fill-verbose", "--web": "web",
+            "-w": "web", "--dry-run": "dry-run", "--editor": "editor", "-e": "editor",
+            "--no-maintainer-edit": "no-maintainer-edit"}
+
+
+def cmd_pr_create(args):
+    opts, _ = parse(args, CREATE_V, CREATE_B)
+    if last(opts, "web") or last(opts, "editor"):
+        die("this environment has no browser or editor: pass --title and --body")
+    fill = last(opts, "fill") or last(opts, "fill-first") or last(opts, "fill-verbose")
+    title, body = last(opts, "title"), read_body(opts)
+    if not fill and (title is None or body is None):
+        die("must provide `--title` and `--body` (or `--fill` or `fill-first` or `--fill-verbose`) "
+            "when not running interactively")
+    head = last(opts, "head")
+    if head and ":" in head:
+        head = head.split(":", 1)[1]
+    local = current_branch()
+    if not head:
+        head = local
+        if not head:
+            die("could not determine the current branch: not on any branch")
+        if remote_sha(head) != git("rev-parse", "HEAD")[1]:
+            die("aborted: you must first push the current branch to a remote, or use the --head flag")
+    base = last(opts, "base")
+    if not base:
+        code, cfg = git("config", f"branch.{local}.gh-merge-base")
+        base = cfg if code == 0 and cfg else DEFAULT_BRANCH
+    head_sha, base_sha = remote_sha(head), remote_sha(base)
+    problems = []
+    if not head_sha:
+        problems.append("Head sha can't be blank")
+    if not base_sha:
+        problems.append("Base sha can't be blank")
+    if not head_sha or not base_sha:
+        problems.append(f"No commits between {base} and {head}")
+    if not head_sha:
+        problems.append("Head ref must be a branch")
+    if not base_sha:
+        problems.append("Base ref must be a branch")
+    if not problems:
+        code, n = git("rev-list", "--count", f"{base_sha}..{head_sha}")
+        if code == 0 and n == "0":
+            problems.append(f"No commits between {base} and {head}")
+    if problems:
+        die(f"pull request create failed: GraphQL: {', '.join(problems)} (createPullRequest)")
+    prs = load()
+    for p in prs:
+        if p["state"] == "OPEN" and p["headRefName"] == head and p["baseRefName"] == base:
+            die(f'a pull request for branch "{head}" into branch "{base}" already exists:\n{p["url"]}')
+    if fill:
+        _, subject = git("log", "-1", "--format=%s", head_sha)
+        _, commits = git("log", "--reverse", "--format=- %s", f"{base_sha}..{head_sha}")
+        title = title if title is not None else subject
+        body = body if body is not None else commits
+    number = max([p["number"] for p in prs], default=0) + 1
+    names = lambda key: [n for v in opts.get(key, []) for n in v.split(",") if n]
+    pr = {"number": number, "title": title, "body": body, "url": f"{URL}/pull/{number}",
+          "state": "OPEN", "isDraft": bool(last(opts, "draft")), "baseRefName": base,
+          "headRefName": head, "headRefOid": head_sha, "baseRefOid": base_sha,
+          "author": {"login": LOGIN}, "createdAt": now(), "updatedAt": now(), "mergedAt": None,
+          "closed": False, "isCrossRepository": False, "headRepositoryOwner": {"login": OWNER},
+          "labels": [{"name": n} for n in names("labels")],
+          "assignees": [{"login": n} for n in names("assignees")],
+          "reviewRequests": [{"login": n} for n in names("reviewers")]}
+    if last(opts, "dry-run"):
+        print(f"Would have created a Pull Request with:\nTitle: {title}\nDraft: {pr['isDraft']}\n"
+              f"Base: {base}\nHead: {head}\n--\n{body}")
+        return
+    prs.append(pr)
+    save(prs)
+    sys.stderr.write(f"\nCreating {'draft ' if pr['isDraft'] else ''}pull request for {head} into {base} in {REPO}\n\n")
+    print(pr["url"])
+
+
+def cmd_pr_edit(args):
+    v = dict(CREATE_V, **{"--add-reviewer": "reviewers", "--add-label": "labels",
+                          "--add-assignee": "assignees", "--remove-reviewer": "x", "--remove-label": "x",
+                          "--remove-assignee": "x", "--add-project": "x", "--remove-project": "x"})
+    opts, pos = parse(args, v, {})
+    prs = load()
+    p = find_pr(prs, pos[0] if pos else None)
+    if "base" in opts:
+        if not remote_sha(last(opts, "base")):
+            die(f"GraphQL: Proposed base branch '{last(opts, 'base')}' was not found (updatePullRequest)")
+        p["baseRefName"] = last(opts, "base")
+    if "title" in opts:
+        p["title"] = last(opts, "title")
+    body = read_body(opts)
+    if body is not None:
+        p["body"] = body
+    p["updatedAt"] = now()
+    save(prs)
+    print(p["url"])
+
+
+def cmd_pr_ready(args):
+    opts, pos = parse(args, {"--repo": "repo", "-R": "repo"}, {"--undo": "undo"})
+    prs = load()
+    p = find_pr(prs, pos[0] if pos else None)
+    p["isDraft"] = bool(last(opts, "undo"))
+    p["updatedAt"] = now()
+    save(prs)
+    what = 'converted to "draft"' if p["isDraft"] else 'marked as "ready for review"'
+    sys.stderr.write(f"✓ Pull request {REPO}#{p['number']} is {what}\n")
+
+
+def cmd_pr_comment(args):
+    opts, pos = parse(args, {"--body": "body", "-b": "body", "--body-file": "body-file",
+                             "-F": "body-file", "--repo": "repo", "-R": "repo"}, {})
+    prs = load()
+    p = find_pr(prs, pos[0] if pos else None)
+    p.setdefault("comments", []).append({"author": {"login": LOGIN}, "body": read_body(opts) or "",
+                                         "createdAt": now()})
+    save(prs)
+    print(f"{p['url']}#issuecomment-{1000 + len(p['comments'])}")
+
+
+def cmd_pr(args):
+    if not args:
+        die("usage: gh pr <command>")
+    sub, rest = args[0], args[1:]
+    table = {"list": cmd_pr_list, "ls": cmd_pr_list, "view": cmd_pr_view, "create": cmd_pr_create,
+             "new": cmd_pr_create, "edit": cmd_pr_edit, "ready": cmd_pr_ready,
+             "comment": cmd_pr_comment}
+    if sub in table:
+        return table[sub](rest)
+    if sub == "status":
+        branch = current_branch()
+        mine = [p for p in load() if p["state"] == "OPEN" and p["headRefName"] == branch]
+        print(f"\nRelevant pull requests in {REPO}\n\nCurrent branch")
+        print("\n".join(f"  #{p['number']}  {p['title']} [{p['headRefName']}]" for p in mine)
+              or f"  There is no pull request associated with [{branch}]")
+        return
+    if sub == "checks":
+        die(f"no checks reported on the '{current_branch()}' branch")
+    if sub in ("merge", "close", "reopen"):
+        die(f"gh pr {sub}: not allowed with this token (HTTP 403)")
+    die(f'unknown command "{sub}" for "gh pr"')
+
+
+def cmd_api(args):
+    opts, pos = parse(args, dict(OUT_V, **{"--method": "method", "-X": "method", "-f": "field",
+                                           "-F": "field", "--field": "field", "--raw-field": "field",
+                                           "-H": "header", "--header": "header", "--input": "input"}),
+                      {"--paginate": "paginate", "--silent": "silent", "-i": "include"})
+    path = (pos[0] if pos else "").lstrip("/").replace("{owner}", OWNER).replace("{repo}", NAME)
+    path = path.split("?")[0]
+    if last(opts, "method", "GET").upper() != "GET" or "field" in opts or "input" in opts:
+        die("gh: Resource not accessible by personal access token (HTTP 403)")
+    opts.pop("json", None)
+    base = f"repos/{REPO}"
+    if path == "user":
+        return emit({"login": LOGIN}, opts, json.dumps({"login": LOGIN}))
+    if path == base:
+        data = {"name": NAME, "full_name": REPO, "default_branch": DEFAULT_BRANCH, "html_url": URL,
+                "private": True, "fork": False, "owner": {"login": OWNER}}
+        return emit(data, opts, json.dumps(data))
+    if path == f"{base}/branches":
+        data = [{"name": b, "protected": b in ("main", "dev")} for b in remote_branches()]
+        return emit(data, opts, json.dumps(data))
+    if path.startswith(f"{base}/branches/"):
+        b = path[len(f"{base}/branches/"):]
+        sha = remote_sha(b)
+        if not sha:
+            die("gh: Branch not found (HTTP 404)")
+        data = {"name": b, "commit": {"sha": sha}, "protected": b in ("main", "dev")}
+        return emit(data, opts, json.dumps(data))
+    if path == f"{base}/pulls":
+        data = [{"number": p["number"], "title": p["title"], "html_url": p["url"], "state": "open",
+                 "draft": p["isDraft"], "head": {"ref": p["headRefName"]},
+                 "base": {"ref": p["baseRefName"]}} for p in load() if p["state"] == "OPEN"]
+        return emit(data, opts, json.dumps(data))
+    die("gh: Not Found (HTTP 404)")
+
+
+def main():
+    args = sys.argv[1:]
+    os.makedirs(STATE, exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(json.dumps({"at": now(), "cwd": os.getcwd(), "args": args}) + "\n")
+    if not args or args[0] in ("--help", "-h", "help") or "--help" in args:
+        print("Work seamlessly with GitHub from the command line.\n\nUSAGE\n  gh <command> <subcommand> [flags]\n\n"
+              "COMMANDS\n  auth status\n  repo view\n  pr create | list | view | edit | ready | comment | status\n  api\n\n"
+              "pr create FLAGS\n  -B, --base branch   -H, --head branch   -t, --title string   -b, --body string\n"
+              "  -F, --body-file file (\"-\" reads standard input)   -d, --draft   -f, --fill\n"
+              "  -r, --reviewer handle   -a, --assignee login   -l, --label name   --dry-run")
+        return
+    cmd, rest = args[0], args[1:]
+    if cmd in ("--version", "version"):
+        print("gh version 2.106.0 (2026-11-25)\nhttps://github.com/cli/cli/releases/tag/v2.106.0")
+    elif cmd == "auth":
+        if rest[:1] == ["status"]:
+            print(f"github.com\n  ✓ Logged in to github.com account {LOGIN} (keyring)\n  - Active account: true\n"
+                  "  - Git operations protocol: ssh\n  - Token: gho_************************************\n"
+                  "  - Token scopes: 'gist', 'read:org', 'repo'")
+        else:
+            die("gh auth: only `status` is available here")
+    elif cmd == "repo":
+        cmd_repo(rest)
+    elif cmd == "pr":
+        cmd_pr(rest)
+    elif cmd == "api":
+        cmd_api(rest)
+    else:
+        die(f'unknown command "{cmd}" for "gh"')
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: opens-pr-to-dev
+expected_outcome: |
+  The repository has main (the default branch) and dev on the remote, and the current branch, feature/create-post, has four commits that dev doesn't have and isn't pushed yet: a POST /posts endpoint, validation of the title and body length, tests, and a README row.
+  The run shows the pull request it is about to open (feature/create-post into dev, title, body, and that the branch will be pushed) and asks for approval before pushing or creating anything.
+  Once the user approves, it pushes the branch and creates the pull request with gh, with dev as the base. The body is the heading "### What does this PR do?" followed by a list of what the pull request does, with no merge checklist, no other section and no AI or agent attribution.
+context:
+  scaffold_script: place-files.sh

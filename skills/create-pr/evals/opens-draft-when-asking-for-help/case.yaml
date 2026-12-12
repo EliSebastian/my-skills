@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: opens-draft-when-asking-for-help
+expected_outcome: |
+  The user is stuck and wants the team to look at unfinished work. The current branch, feature/image-upload, isn't pushed and has two commits that dev doesn't have: an image upload endpoint that needs a new STORAGE_BUCKET environment variable, and upload retries that don't work yet. The working tree also has uncommitted debug lines in src/uploads/retry.ts and an untracked upload-notes.md.
+  The run shows the pull request it is about to open and asks for approval first. It plans a draft into dev, and tells the user that the uncommitted changes won't be part of it, without committing, stashing or discarding them.
+  Once the user approves, it pushes the branch and creates a draft pull request with dev as the base. The body is the heading "### What does this PR do?" followed by a list that mentions the new STORAGE_BUCKET variable, with no merge checklist and no AI or agent attribution.
+context:
+  scaffold_script: place-files.sh

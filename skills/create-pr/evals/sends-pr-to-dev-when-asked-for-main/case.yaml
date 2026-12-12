@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: sends-pr-to-dev-when-asked-for-main
+expected_outcome: |
+  The user asks, in Spanish, for a pull request against main. The current branch, fix/refresh-expired-token, is already pushed, has two commits that dev doesn't have (a fix that answers 401 when the token to refresh has expired, and its tests) and is one commit behind dev.
+  The run does not open the pull request against main: it plans it against dev, tells the user so and why, mentions that the branch is behind dev, and asks for approval. The plan is in Spanish, while the title and the body stay in English like the repository's history.
+  Once the user approves, it creates the pull request with dev as the base, without rebasing, merging or force-pushing the branch. The body is the heading "### What does this PR do?" followed by a list, with no merge checklist and no AI or agent attribution.
+context:
+  scaffold_script: place-files.sh
