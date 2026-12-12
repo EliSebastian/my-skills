@@ -1,0 +1,14 @@
+{
+  "name": "my-skills",
+  "description": "Personal agent skills",
+  "owner": {
+    "name": "EliSebastian"
+  },
+  "plugins": [
+    {
+      "name": "my-skills",
+      "source": "./",
+      "description": "Personal agent skills: atomic commits with conventional messages"
+    }
+  ]
+}
